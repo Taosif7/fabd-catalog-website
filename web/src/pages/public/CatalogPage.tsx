@@ -12,7 +12,6 @@ import { redeemCoupon, requestCatalogZip } from '../../lib/coupons'
 import { getOrCreateSessionId } from '../../lib/session'
 import { track } from '../../lib/analytics'
 import type { Catalog, RedeemResult } from '../../types/models'
-import { saveAs } from 'file-saver'
 import { ImageViewer, type ViewerImage } from '../../components/ImageViewer'
 
 export function CatalogPage() {
@@ -157,9 +156,14 @@ export function CatalogPage() {
         code: couponCode || undefined,
         sessionId,
       })
-      const res = await fetch(url)
-      const blob = await res.blob()
-      saveAs(blob, `${catalog.slug || 'catalogue'}.zip`)
+      // Navigate to signed URL directly — avoids Storage CORS issues with fetch()
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `${catalog.slug || 'catalogue'}.zip`
+      a.rel = 'noopener'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
       void track('download_all', { catalog_id: catalog.id })
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Download failed')

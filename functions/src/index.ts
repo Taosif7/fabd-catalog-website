@@ -244,12 +244,16 @@ export const createCatalogZip = onCall(
       throw new HttpsError('failed-precondition', 'No images to zip')
     }
 
+    const slug = String(catalog.slug || catalogId)
     const zipPath = `zips/${catalogId}/${sessionId}-${Date.now()}.zip`
     const zipFile = bucket().file(zipPath)
     const passthrough = new PassThrough()
     const writeStream = zipFile.createWriteStream({
       contentType: 'application/zip',
-      metadata: { cacheControl: 'private,max-age=3600' },
+      metadata: {
+        cacheControl: 'private,max-age=3600',
+        contentDisposition: `attachment; filename="${slug}.zip"`,
+      },
     })
 
     const archive = archiver('zip', { zlib: { level: 9 } })
