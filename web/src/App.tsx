@@ -29,6 +29,7 @@ export default function App() {
           <Route index element={<AdminOverviewPage />} />
           <Route path="catalogs" element={<AdminCatalogsPage />} />
           <Route path="catalogs/:id" element={<AdminCatalogEditPage />} />
+          <Route path="keys" element={<AdminCouponsPage />} />
           <Route path="coupons" element={<AdminCouponsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

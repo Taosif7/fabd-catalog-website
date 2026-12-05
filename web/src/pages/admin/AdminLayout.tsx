@@ -33,7 +33,7 @@ export function AdminLayout() {
             Overview
           </NavLink>
           <NavLink to="/admin/catalogs">Catalogues</NavLink>
-          <NavLink to="/admin/coupons">Coupons</NavLink>
+          <NavLink to="/admin/keys">Keys</NavLink>
           <a href="/" target="_blank" rel="noreferrer">
             Open site
           </a>

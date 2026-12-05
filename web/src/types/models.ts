@@ -1,4 +1,4 @@
-/** preview = free gallery (first item is hero). full = locked until coupon/free download */
+/** preview = free gallery (first item is hero). full = locked until key unlock / free download */
 export type ImageRole = 'preview' | 'full'
 
 export interface CatalogImage {

@@ -47,7 +47,7 @@ export function AdminCouponsPage() {
       try {
         await refresh()
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to load coupons')
+        setError(e instanceof Error ? e.message : 'Failed to load keys')
       } finally {
         setLoading(false)
       }
@@ -76,7 +76,7 @@ export function AdminCouponsPage() {
       setNote('')
       await refresh()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to create coupon')
+      setError(e instanceof Error ? e.message : 'Failed to create key')
     } finally {
       setBusy(false)
     }
@@ -85,7 +85,7 @@ export function AdminCouponsPage() {
   return (
     <div className="stack">
       <div className="row" style={{ justifyContent: 'space-between' }}>
-        <h1 style={{ margin: 0, fontSize: '1.2rem' }}>Coupons</h1>
+        <h1 style={{ margin: 0, fontSize: '1.2rem' }}>Keys</h1>
         {loading && (
           <div className="status-bar">
             <span className="spinner" aria-hidden />
@@ -144,13 +144,13 @@ export function AdminCouponsPage() {
               <span className="spinner spinner-light" aria-hidden /> Generating…
             </>
           ) : (
-            'Generate coupon'
+            'Generate key'
           )}
         </button>
         {error && <p className="error">{error}</p>}
         {lastUrl && (
           <div className="ok stack">
-            <strong>{copied ? 'Redeem URL copied' : 'Redeem URL'}</strong>
+            <strong>{copied ? 'Key URL copied' : 'Key URL'}</strong>
             <code className="url-box">{lastUrl}</code>
             <button
               type="button"
@@ -167,17 +167,17 @@ export function AdminCouponsPage() {
         {loading ? (
           <div className="status-bar">
             <span className="spinner" aria-hidden />
-            Loading coupons…
+            Loading keys…
           </div>
         ) : coupons.length === 0 ? (
           <p className="muted" style={{ margin: 0 }}>
-            No coupons yet.
+            No keys yet.
           </p>
         ) : (
           <table className="table">
             <thead>
               <tr>
-                <th>Code</th>
+                <th>Key</th>
                 <th>Catalogue</th>
                 <th>Uses</th>
                 <th>Expires</th>

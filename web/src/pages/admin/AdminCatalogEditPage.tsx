@@ -515,7 +515,7 @@ function Bucket({
   const hint =
     role === 'preview'
       ? 'Public free images. First item = hero.'
-      : 'Shown only after coupon unlock / download.'
+      : 'Shown only after key unlock / download.'
 
   return (
     <div ref={setNodeRef} className={`bucket ${isOver ? 'bucket-over' : ''}`}>

@@ -228,20 +228,20 @@ export const redeemCoupon = onCall(async (request) => {
   const result = await db.runTransaction(async (tx) => {
     const snap = await tx.get(couponRef)
     if (!snap.exists) {
-      return { ok: false as const, error: 'Coupon not found' }
+      return { ok: false as const, error: 'Key not found' }
     }
     const data = snap.data()!
     if (data.catalogId !== catalogId) {
-      return { ok: false as const, error: 'Coupon does not match this catalogue' }
+      return { ok: false as const, error: 'Key does not match this catalogue' }
     }
     if (data.status === 'revoked') {
-      return { ok: false as const, error: 'Coupon revoked' }
+      return { ok: false as const, error: 'Key revoked' }
     }
 
     const expiresAt = asDate(data.expiresAt)
     if (expiresAt && expiresAt.getTime() < Date.now()) {
       tx.update(couponRef, { status: 'expired' })
-      return { ok: false as const, error: 'Coupon expired' }
+      return { ok: false as const, error: 'Key expired' }
     }
 
     const maxAccesses = Number(data.maxAccesses ?? 3)
@@ -250,12 +250,12 @@ export const redeemCoupon = onCall(async (request) => {
 
     if (accessCount >= maxAccesses && lastSessionId !== sessionId) {
       tx.update(couponRef, { status: 'exhausted' })
-      return { ok: false as const, error: 'Coupon access limit reached' }
+      return { ok: false as const, error: 'Key access limit reached' }
     }
 
     if (lastSessionId !== sessionId) {
       if (accessCount >= maxAccesses) {
-        return { ok: false as const, error: 'Coupon access limit reached' }
+        return { ok: false as const, error: 'Key access limit reached' }
       }
       accessCount += 1
       tx.update(couponRef, {
@@ -323,23 +323,23 @@ export const createCatalogZip = onCall(
     const isFree = Boolean(catalog.isFree)
 
     if (!isFree) {
-      if (!code) throw new HttpsError('permission-denied', 'Coupon required')
+      if (!code) throw new HttpsError('permission-denied', 'Key required')
       const couponSnap = await db.collection('coupons').doc(code).get()
-      if (!couponSnap.exists) throw new HttpsError('permission-denied', 'Invalid coupon')
+      if (!couponSnap.exists) throw new HttpsError('permission-denied', 'Invalid key')
       const coupon = couponSnap.data()!
       if (coupon.catalogId !== catalogId) {
-        throw new HttpsError('permission-denied', 'Coupon mismatch')
+        throw new HttpsError('permission-denied', 'Key mismatch')
       }
       if (coupon.status === 'revoked' || coupon.status === 'expired') {
-        throw new HttpsError('permission-denied', 'Coupon not active')
+        throw new HttpsError('permission-denied', 'Key not active')
       }
       const expiresAt = asDate(coupon.expiresAt)
       if (expiresAt && expiresAt.getTime() < Date.now()) {
-        throw new HttpsError('permission-denied', 'Coupon expired')
+        throw new HttpsError('permission-denied', 'Key expired')
       }
       // Must have been redeemed at least once in this or any valid session while active
       if (Number(coupon.accessCount ?? 0) < 1 && coupon.lastSessionId !== sessionId) {
-        throw new HttpsError('permission-denied', 'Redeem coupon before download')
+        throw new HttpsError('permission-denied', 'Open the key URL before download')
       }
     }
 

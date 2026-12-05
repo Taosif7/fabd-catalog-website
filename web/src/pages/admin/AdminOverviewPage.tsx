@@ -42,7 +42,7 @@ export function AdminOverviewPage() {
           <strong style={{ fontSize: '1.6rem' }}>{loading ? '—' : catalogCount}</strong>
         </div>
         <div className="card stack">
-          <span className="muted">Active coupons</span>
+          <span className="muted">Active keys</span>
           <strong style={{ fontSize: '1.6rem' }}>{loading ? '—' : activeCoupons}</strong>
         </div>
       </div>

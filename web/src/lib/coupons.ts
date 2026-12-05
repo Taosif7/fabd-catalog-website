@@ -70,7 +70,7 @@ export async function revokeCoupon(code: string): Promise<void> {
 
 export function redeemUrl(slug: string, code: string): string {
   const origin = window.location.origin
-  return `${origin}/catalog/${slug}?coupon=${encodeURIComponent(code)}`
+  return `${origin}/catalog/${slug}?key=${encodeURIComponent(code)}`
 }
 
 export async function redeemCoupon(input: {

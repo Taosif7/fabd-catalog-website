@@ -53,13 +53,13 @@ npm run deploy:hosting
 
 - `/admin/login` → phone OTP (allowlisted in Firestore `admins/+91…`, then `syncAdminClaim` sets `admin` custom claim)
 - Catalogues: create, drag reorder, edit images (Hero / Preview / Full buckets)
-- Coupons: max accesses + expiry (default/max 3 days), copy redeem URL
+- Keys: max accesses + expiry (default/max 3 days), copy key URL
 
 ## Public
 
 - `/` catalogue list
 - `/catalog/:slug` previews + WhatsApp unlock
-- `/catalog/:slug?coupon=CODE` unlock + download zip
+- `/catalog/:slug?key=CODE` unlock + download zip
 
 ## CI / deploy (GitHub Actions)
 

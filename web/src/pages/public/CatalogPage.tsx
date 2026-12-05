@@ -16,8 +16,8 @@ import { ImageViewer, type ViewerImage } from '../../components/ImageViewer'
 
 export function CatalogPage() {
   const { slug = '' } = useParams()
-  const [params] = useSearchParams()
-  const couponCode = params.get('coupon') || ''
+  const [params, setSearchParams] = useSearchParams()
+  const keyCode = params.get('key') || params.get('coupon') || ''
 
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [urls, setUrls] = useState<Record<string, string>>({})
@@ -26,6 +26,22 @@ export function CatalogPage() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [viewerIndex, setViewerIndex] = useState<number | null>(null)
+
+  // Prefer ?key= in the address bar; rewrite legacy ?coupon=
+  useEffect(() => {
+    const legacy = params.get('coupon')
+    if (!legacy) return
+    if (params.get('key')) {
+      const next = new URLSearchParams(params)
+      next.delete('coupon')
+      setSearchParams(next, { replace: true })
+      return
+    }
+    const next = new URLSearchParams(params)
+    next.set('key', legacy)
+    next.delete('coupon')
+    setSearchParams(next, { replace: true })
+  }, [params, setSearchParams])
 
   useEffect(() => {
     void (async () => {
@@ -61,15 +77,15 @@ export function CatalogPage() {
         }
 
         let redeemResult: RedeemResult | null = null
-        if (couponCode && !item.isFree) {
+        if (keyCode && !item.isFree) {
           const sessionId = getOrCreateSessionId()
           redeemResult = await redeemCoupon({
-            code: couponCode,
+            code: keyCode,
             catalogId: item.id,
             sessionId,
           })
           if (!redeemResult.ok) {
-            setError(redeemResult.error || 'Coupon invalid')
+            setError(redeemResult.error || 'Key invalid')
           } else {
             setRedeem(redeemResult)
             void track('coupon_redeem', { catalog_id: item.id })
@@ -108,7 +124,7 @@ export function CatalogPage() {
         setLoading(false)
       }
     })()
-  }, [slug, couponCode])
+  }, [slug, keyCode])
 
   const unlocked = Boolean(catalog?.isFree || redeem?.ok)
 
@@ -153,7 +169,7 @@ export function CatalogPage() {
       const sessionId = getOrCreateSessionId()
       const { url } = await requestCatalogZip({
         catalogId: catalog.id,
-        code: couponCode || undefined,
+        code: keyCode || undefined,
         sessionId,
       })
       // Navigate to signed URL directly — avoids Storage CORS issues with fetch()
