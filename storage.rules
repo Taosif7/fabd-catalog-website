@@ -1,0 +1,44 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Admin access uses custom claim set by syncAdminClaim Cloud Function
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function isImageUpload() {
+      return request.resource.size < 25 * 1024 * 1024
+        && (
+          request.resource.contentType.matches('image/.*')
+          || request.resource.contentType == 'application/octet-stream'
+        );
+    }
+
+    // Public: hero + preview originals + watermarked previews
+    match /catalogs/{catalogId}/images/{imageId} {
+      allow read: if true;
+      allow write: if isAdmin() && isImageUpload();
+    }
+
+    match /catalogs/{catalogId}/preview_wm/{imageId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Full (unlocked) images — public read denied; Cloud Functions use Admin SDK
+    match /catalogs/{catalogId}/full/{imageId} {
+      allow read: if false;
+      allow write: if isAdmin() && isImageUpload();
+    }
+
+    match /zips/{allPaths=**} {
+      allow read: if false;
+      allow write: if false;
+    }
+  }
+}
