@@ -30,9 +30,10 @@ service firebase.storage {
       allow write: if false;
     }
 
-    // Full (unlocked) images — public read denied; Cloud Functions use Admin SDK
+    // Full (locked) images — public blocked; admins can preview in dashboard.
+    // Customer unlock still uses Cloud Function signed URLs (Admin SDK).
     match /catalogs/{catalogId}/full/{imageId} {
-      allow read: if false;
+      allow read: if isAdmin();
       allow write: if isAdmin() && isImageUpload();
     }
 
