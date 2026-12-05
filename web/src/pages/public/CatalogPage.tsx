@@ -5,9 +5,8 @@ import {
   getHeroImage,
   getLockedImages,
   getPreviewImages,
-  publicImagePath,
 } from '../../lib/catalogs'
-import { getPublicUrl } from '../../lib/storageUpload'
+import { getCatalogImageUrl, getPublicUrl } from '../../lib/storageUpload'
 import { buildWhatsAppUnlockUrl } from '../../lib/whatsapp'
 import { redeemCoupon, requestCatalogZip } from '../../lib/coupons'
 import { getOrCreateSessionId } from '../../lib/session'
@@ -44,7 +43,7 @@ export function CatalogPage() {
         const previews = getPreviewImages(item)
         await Promise.all(
           previews.map(async (img) => {
-            map[img.id] = await getPublicUrl(publicImagePath(img))
+            map[img.id] = await getCatalogImageUrl(img)
           }),
         )
 

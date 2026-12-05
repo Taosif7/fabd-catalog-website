@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { listCatalogs, getHeroImage, publicImagePath } from '../../lib/catalogs'
-import { getPublicUrl } from '../../lib/storageUpload'
+import { listCatalogs, getHeroImage } from '../../lib/catalogs'
+import { getCatalogImageUrl } from '../../lib/storageUpload'
 import { track } from '../../lib/analytics'
 import type { Catalog } from '../../types/models'
 
@@ -20,7 +20,7 @@ export function HomePage() {
           items.map(async (c) => {
             const hero = getHeroImage(c)
             if (!hero) return
-            map[c.id] = await getPublicUrl(publicImagePath(hero))
+            map[c.id] = await getCatalogImageUrl(hero)
           }),
         )
         setThumbs(map)

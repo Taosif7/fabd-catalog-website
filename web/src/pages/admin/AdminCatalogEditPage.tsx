@@ -131,11 +131,9 @@ export function AdminCatalogEditPage() {
               role,
               sortOrder: index,
             }
-            if (role === 'preview') {
-              return {
-                ...base,
-                wmPath: img.wmPath || `catalogs/${catalog.id}/preview_wm/${img.id}.jpg`,
-              }
+            // Only keep wmPath if Cloud Function already wrote it — never invent a missing path
+            if (role === 'preview' && img.wmPath) {
+              return { ...base, wmPath: img.wmPath }
             }
             return base
           }),

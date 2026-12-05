@@ -1,6 +1,6 @@
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage'
 import { storage } from './firebase'
-import type { ImageRole } from '../types/models'
+import type { CatalogImage, ImageRole } from '../types/models'
 
 export async function uploadCatalogImage(opts: {
   catalogId: string
@@ -32,4 +32,16 @@ export async function uploadCatalogImage(opts: {
 
 export async function getPublicUrl(path: string): Promise<string> {
   return getDownloadURL(ref(storage, path))
+}
+
+/** Prefer watermarked preview when present; fall back to original if wm missing. */
+export async function getCatalogImageUrl(image: CatalogImage): Promise<string> {
+  if (image.role === 'preview' && image.wmPath) {
+    try {
+      return await getPublicUrl(image.wmPath)
+    } catch {
+      // Watermark may not be ready yet (or failed) — use original
+    }
+  }
+  return getPublicUrl(image.path)
 }
