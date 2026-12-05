@@ -67,17 +67,22 @@ export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (
   const file = bucket().file(filePath)
   const [buf] = await file.download()
 
+  // Dense filler watermark tile (repeated across the image)
+  const tileSvg = Buffer.from(`<svg width="280" height="160" xmlns="http://www.w3.org/2000/svg">
+  <rect width="280" height="160" fill="rgba(0,0,0,0.06)"/>
+  <g transform="rotate(-28 140 80)" font-family="Arial, Helvetica, sans-serif" font-weight="700">
+    <text x="140" y="52" text-anchor="middle" font-size="34" fill="rgba(0,0,0,0.28)">Fab D</text>
+    <text x="140" y="50" text-anchor="middle" font-size="34" fill="rgba(255,255,255,0.55)">Fab D</text>
+    <text x="140" y="108" text-anchor="middle" font-size="34" fill="rgba(0,0,0,0.28)">Fab D</text>
+    <text x="140" y="106" text-anchor="middle" font-size="34" fill="rgba(255,255,255,0.55)">Fab D</text>
+  </g>
+</svg>`)
+
   const watermarked = await sharp(buf)
     .composite([
       {
-        input: Buffer.from(
-          `<svg width="800" height="200">
-            <text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle"
-              font-family="Arial, sans-serif" font-size="48" fill="rgba(255,255,255,0.45)"
-              transform="rotate(-20 400 100)">Fab D</text>
-          </svg>`,
-        ),
-        gravity: 'center',
+        input: tileSvg,
+        gravity: 'northwest',
         tile: true,
       },
     ])

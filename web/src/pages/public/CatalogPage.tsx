@@ -41,21 +41,22 @@ export function CatalogPage() {
 
         const map: Record<string, string> = {}
         const previews = getPreviewImages(item)
-        await Promise.all(
-          previews.map(async (img) => {
-            map[img.id] = await getCatalogImageUrl(img)
-          }),
-        )
 
-        // Free catalogues: also load locked images via admin-readable paths when possible
+        // Locked browsing: watermarked previews. Full/free mode: clean originals.
         if (item.isFree) {
           await Promise.all(
-            getLockedImages(item).map(async (img) => {
+            [...previews, ...getLockedImages(item)].map(async (img) => {
               try {
                 map[img.id] = await getPublicUrl(img.path)
               } catch {
-                /* may be private */
+                /* ignore */
               }
+            }),
+          )
+        } else {
+          await Promise.all(
+            previews.map(async (img) => {
+              map[img.id] = await getCatalogImageUrl(img)
             }),
           )
         }
@@ -73,10 +74,21 @@ export function CatalogPage() {
           } else {
             setRedeem(redeemResult)
             void track('coupon_redeem', { catalog_id: item.id })
+
+            // Full mode: replace watermarked previews with clean originals
+            await Promise.all(
+              previews.map(async (img) => {
+                try {
+                  map[img.id] = await getPublicUrl(img.path)
+                } catch {
+                  /* keep previous */
+                }
+              }),
+            )
+
             for (const full of redeemResult.fullImages || []) {
               map[full.id] = full.url
             }
-            // backward compat: zip urls by locked order
             if ((!redeemResult.fullImages || redeemResult.fullImages.length === 0) && redeemResult.fullImageUrls) {
               getLockedImages(item).forEach((img, i) => {
                 const url = redeemResult!.fullImageUrls![i]
