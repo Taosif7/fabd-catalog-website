@@ -12,9 +12,28 @@ import {
   writeBatch,
 } from 'firebase/firestore'
 import { db } from './firebase'
-import type { Catalog, CatalogImage } from '../types/models'
+import type { Catalog, CatalogImage, ImageRole } from '../types/models'
+
+function normalizeRole(role: unknown): ImageRole {
+  // Legacy "hero" bucket → preview (first preview is hero in UI)
+  if (role === 'full') return 'full'
+  return 'preview'
+}
+
+function normalizeImage(raw: CatalogImage): CatalogImage {
+  return {
+    id: raw.id,
+    path: raw.path,
+    role: normalizeRole(raw.role),
+    sortOrder: Number(raw.sortOrder ?? 0),
+    ...(raw.wmPath ? { wmPath: raw.wmPath } : {}),
+  }
+}
 
 function mapCatalog(id: string, data: Record<string, unknown>): Catalog {
+  const images = Array.isArray(data.images)
+    ? (data.images as CatalogImage[]).map(normalizeImage)
+    : []
   return {
     id,
     title: String(data.title ?? ''),
@@ -24,7 +43,7 @@ function mapCatalog(id: string, data: Record<string, unknown>): Catalog {
     featured: Boolean(data.featured),
     sortOrder: Number(data.sortOrder ?? 0),
     whatsappMessage: String(data.whatsappMessage ?? ''),
-    images: Array.isArray(data.images) ? (data.images as CatalogImage[]) : [],
+    images,
     createdAt: data.createdAt,
     updatedAt: data.updatedAt,
   }
@@ -58,7 +77,7 @@ function sanitizeImage(img: CatalogImage): CatalogImage {
   const out: CatalogImage = {
     id: img.id,
     path: img.path,
-    role: img.role,
+    role: normalizeRole(img.role),
     sortOrder: img.sortOrder,
   }
   if (img.wmPath) {
@@ -106,18 +125,31 @@ export async function reorderCatalogs(orderedIds: string[]): Promise<void> {
 
 export async function updateCatalogImages(id: string, images: CatalogImage[]): Promise<void> {
   await updateDoc(doc(db, 'catalogs', id), {
-    images,
+    images: images.map(sanitizeImage),
     updatedAt: serverTimestamp(),
   })
 }
 
-export function imagesByRole(catalog: Catalog, role: CatalogImage['role']): CatalogImage[] {
+export function imagesByRole(catalog: Catalog, role: ImageRole): CatalogImage[] {
   return [...catalog.images]
-    .filter((img) => img.role === role)
+    .filter((img) => normalizeRole(img.role) === role)
     .sort((a, b) => a.sortOrder - b.sortOrder)
 }
 
+/** Preview gallery images (ordered). First item is the hero. */
+export function getPreviewImages(catalog: Catalog): CatalogImage[] {
+  return imagesByRole(catalog, 'preview')
+}
+
+export function getHeroImage(catalog: Catalog): CatalogImage | undefined {
+  return getPreviewImages(catalog)[0]
+}
+
+export function getLockedImages(catalog: Catalog): CatalogImage[] {
+  return imagesByRole(catalog, 'full')
+}
+
 export function publicImagePath(image: CatalogImage): string {
-  if (image.role === 'preview' && image.wmPath) return image.wmPath
+  if (normalizeRole(image.role) === 'preview' && image.wmPath) return image.wmPath
   return image.path
 }

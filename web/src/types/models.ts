@@ -1,4 +1,5 @@
-export type ImageRole = 'hero' | 'preview' | 'full'
+/** preview = free gallery (first item is hero). full = locked until coupon/free download */
+export type ImageRole = 'preview' | 'full'
 
 export interface CatalogImage {
   id: string
@@ -38,6 +39,11 @@ export interface Coupon {
   createdAt?: unknown
 }
 
+export interface RedeemFullImage {
+  id: string
+  url: string
+}
+
 export interface RedeemResult {
   ok: boolean
   remainingAccesses: number
@@ -45,7 +51,10 @@ export interface RedeemResult {
   expiresAt: string
   catalogId: string
   sessionId: string
-  fullImageUrls: string[]
+  /** Signed URLs for locked images, keyed for gallery */
+  fullImages: RedeemFullImage[]
+  /** @deprecated kept for older clients */
+  fullImageUrls?: string[]
   error?: string
 }
 

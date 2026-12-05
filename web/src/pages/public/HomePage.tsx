@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { listCatalogs, imagesByRole, publicImagePath } from '../../lib/catalogs'
+import { listCatalogs, getHeroImage, publicImagePath } from '../../lib/catalogs'
 import { getPublicUrl } from '../../lib/storageUpload'
 import { track } from '../../lib/analytics'
 import type { Catalog } from '../../types/models'
@@ -18,7 +18,7 @@ export function HomePage() {
         const map: Record<string, string> = {}
         await Promise.all(
           items.map(async (c) => {
-            const hero = imagesByRole(c, 'hero')[0] || imagesByRole(c, 'preview')[0]
+            const hero = getHeroImage(c)
             if (!hero) return
             map[c.id] = await getPublicUrl(publicImagePath(hero))
           }),

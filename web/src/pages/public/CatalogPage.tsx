@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { getCatalogBySlug, imagesByRole, publicImagePath } from '../../lib/catalogs'
+import {
+  getCatalogBySlug,
+  getHeroImage,
+  getLockedImages,
+  getPreviewImages,
+  publicImagePath,
+} from '../../lib/catalogs'
 import { getPublicUrl } from '../../lib/storageUpload'
 import { buildWhatsAppUnlockUrl } from '../../lib/whatsapp'
 import { redeemCoupon, requestCatalogZip } from '../../lib/coupons'
@@ -8,6 +14,7 @@ import { getOrCreateSessionId } from '../../lib/session'
 import { track } from '../../lib/analytics'
 import type { Catalog, RedeemResult } from '../../types/models'
 import { saveAs } from 'file-saver'
+import { ImageViewer, type ViewerImage } from '../../components/ImageViewer'
 
 export function CatalogPage() {
   const { slug = '' } = useParams()
@@ -18,10 +25,15 @@ export function CatalogPage() {
   const [urls, setUrls] = useState<Record<string, string>>({})
   const [redeem, setRedeem] = useState<RedeemResult | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null)
 
   useEffect(() => {
     void (async () => {
+      setLoading(true)
+      setError(null)
+      setRedeem(null)
       try {
         const item = await getCatalogBySlug(slug)
         setCatalog(item)
@@ -29,47 +41,89 @@ export function CatalogPage() {
         void track('catalog_view', { catalog_id: item.id, slug: item.slug })
 
         const map: Record<string, string> = {}
-        const previewAndHero = [
-          ...imagesByRole(item, 'hero'),
-          ...imagesByRole(item, 'preview'),
-        ]
+        const previews = getPreviewImages(item)
         await Promise.all(
-          previewAndHero.map(async (img) => {
+          previews.map(async (img) => {
             map[img.id] = await getPublicUrl(publicImagePath(img))
           }),
         )
-        setUrls(map)
 
+        // Free catalogues: also load locked images via admin-readable paths when possible
+        if (item.isFree) {
+          await Promise.all(
+            getLockedImages(item).map(async (img) => {
+              try {
+                map[img.id] = await getPublicUrl(img.path)
+              } catch {
+                /* may be private */
+              }
+            }),
+          )
+        }
+
+        let redeemResult: RedeemResult | null = null
         if (couponCode && !item.isFree) {
           const sessionId = getOrCreateSessionId()
-          const result = await redeemCoupon({
+          redeemResult = await redeemCoupon({
             code: couponCode,
             catalogId: item.id,
             sessionId,
           })
-          if (!result.ok) {
-            setError(result.error || 'Coupon invalid')
+          if (!redeemResult.ok) {
+            setError(redeemResult.error || 'Coupon invalid')
           } else {
-            setRedeem(result)
+            setRedeem(redeemResult)
             void track('coupon_redeem', { catalog_id: item.id })
+            for (const full of redeemResult.fullImages || []) {
+              map[full.id] = full.url
+            }
+            // backward compat: zip urls by locked order
+            if ((!redeemResult.fullImages || redeemResult.fullImages.length === 0) && redeemResult.fullImageUrls) {
+              getLockedImages(item).forEach((img, i) => {
+                const url = redeemResult!.fullImageUrls![i]
+                if (url) map[img.id] = url
+              })
+            }
           }
         }
+
+        setUrls(map)
       } catch (e) {
         const message =
           e && typeof e === 'object' && 'message' in e
             ? String((e as { message: unknown }).message)
             : 'Failed to load catalogue'
         setError(message)
+      } finally {
+        setLoading(false)
       }
     })()
   }, [slug, couponCode])
 
-  const previewImages = useMemo(
-    () => (catalog ? [...imagesByRole(catalog, 'hero'), ...imagesByRole(catalog, 'preview')] : []),
-    [catalog],
-  )
-
   const unlocked = Boolean(catalog?.isFree || redeem?.ok)
+
+  const galleryItems = useMemo(() => {
+    if (!catalog) return [] as { id: string; url: string; label: string; locked?: boolean }[]
+    const previews = getPreviewImages(catalog).map((img, index) => ({
+      id: img.id,
+      url: urls[img.id],
+      label: index === 0 ? 'Hero' : 'Preview',
+    }))
+    if (!unlocked) return previews.filter((p) => p.url)
+
+    const locked = getLockedImages(catalog).map((img) => ({
+      id: img.id,
+      url: urls[img.id],
+      label: 'Full',
+      locked: true as const,
+    }))
+    return [...previews, ...locked].filter((p) => p.url)
+  }, [catalog, urls, unlocked])
+
+  const viewerImages: ViewerImage[] = useMemo(
+    () => galleryItems.map((g) => ({ id: g.id, url: g.url, alt: g.label })),
+    [galleryItems],
+  )
 
   async function onUnlock() {
     if (!catalog) return
@@ -103,10 +157,13 @@ export function CatalogPage() {
     }
   }
 
-  if (!catalog && !error) {
+  if (loading) {
     return (
       <div className="shell">
-        <p className="muted">Loading…</p>
+        <div className="status-bar">
+          <span className="spinner" aria-hidden />
+          Loading catalogue…
+        </div>
       </div>
     )
   }
@@ -119,6 +176,9 @@ export function CatalogPage() {
       </div>
     )
   }
+
+  const hero = getHeroImage(catalog)
+  const heroUrl = hero ? urls[hero.id] : undefined
 
   return (
     <div className="shell">
@@ -154,23 +214,55 @@ export function CatalogPage() {
         </div>
       </section>
 
-      <section className="stack">
+      {heroUrl && (
+        <button
+          type="button"
+          className="hero-hit"
+          onClick={() => {
+            const idx = galleryItems.findIndex((g) => g.id === hero!.id)
+            if (idx >= 0) setViewerIndex(idx)
+          }}
+        >
+          <img className="hero-img" src={heroUrl} alt={`${catalog.title} hero`} />
+        </button>
+      )}
+
+      <section className="stack" style={{ marginTop: '1.25rem' }}>
         <h2 style={{ margin: 0, fontSize: '1rem' }}>
-          {unlocked && !catalog.isFree ? 'Preview + unlocked set ready for download' : 'Free preview'}
+          {unlocked ? 'Full catalogue' : 'Free preview'}
         </h2>
         <div className="grid">
-          {previewImages.map((img) => (
-            <div key={img.id} className="card">
-              {urls[img.id] ? (
-                <img className="hero-img" src={urls[img.id]} alt="" />
-              ) : (
-                <div className="hero-img" />
-              )}
-            </div>
+          {galleryItems.map((item, index) => (
+            <button
+              key={item.id}
+              type="button"
+              className="card image-hit"
+              onClick={() => setViewerIndex(index)}
+            >
+              <img className="hero-img" src={item.url} alt={item.label} />
+              <div className="row" style={{ justifyContent: 'space-between', marginTop: '0.5rem' }}>
+                <span className="muted">{item.label}</span>
+              </div>
+            </button>
           ))}
         </div>
-        {previewImages.length === 0 && <p className="muted">No preview images yet.</p>}
+        {galleryItems.length === 0 && <p className="muted">No images yet.</p>}
+        {!unlocked && getLockedImages(catalog).length > 0 && (
+          <p className="muted">
+            {getLockedImages(catalog).length} locked image
+            {getLockedImages(catalog).length === 1 ? '' : 's'} — unlock to view the full catalogue.
+          </p>
+        )}
       </section>
+
+      {viewerIndex !== null && (
+        <ImageViewer
+          images={viewerImages}
+          index={viewerIndex}
+          onClose={() => setViewerIndex(null)}
+          onIndexChange={setViewerIndex}
+        />
+      )}
     </div>
   )
 }

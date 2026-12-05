@@ -34,9 +34,13 @@ export const syncAdminClaim = onCall(async (request) => {
 type CatalogImage = {
   id: string
   path: string
-  role: 'hero' | 'preview' | 'full'
+  role: 'hero' | 'preview' | 'full' // hero treated as preview legacy
   sortOrder: number
   wmPath?: string
+}
+
+function isPreviewRole(role: string): boolean {
+  return role === 'preview' || role === 'hero'
 }
 
 function asDate(value: admin.firestore.Timestamp | Date | undefined): Date | null {
@@ -92,7 +96,7 @@ export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (
     if (!snap.exists) return
     const images = (snap.data()?.images as CatalogImage[] | undefined) ?? []
     const next = images.map((img) =>
-      img.id === imageId && img.role === 'preview' ? { ...img, wmPath } : img,
+      img.id === imageId && isPreviewRole(img.role) ? { ...img, wmPath } : img,
     )
     tx.update(catalogRef, { images: next })
   })
@@ -165,24 +169,26 @@ export const redeemCoupon = onCall(async (request) => {
   // Unlock is valid even if signed URL generation fails; download uses createCatalogZip.
   const catalogSnap = await db.collection('catalogs').doc(catalogId).get()
   const images = (catalogSnap.data()?.images as CatalogImage[] | undefined) ?? []
-  const fullImages = images
+  const locked = images
     .filter((i) => i.role === 'full' && i.path)
     .sort((a, b) => a.sortOrder - b.sortOrder)
 
+  const fullImages: { id: string; url: string }[] = []
   const fullImageUrls: string[] = []
-  for (const img of fullImages) {
+  for (const img of locked) {
     try {
       const [url] = await bucket().file(img.path).getSignedUrl({
         action: 'read',
         expires: Date.now() + 60 * 60 * 1000,
       })
+      fullImages.push({ id: img.id, url })
       fullImageUrls.push(url)
     } catch (err) {
       console.error('Failed to sign full image URL', img.path, err)
     }
   }
 
-  return { ...result, fullImageUrls }
+  return { ...result, fullImages, fullImageUrls }
 })
 
 export const createCatalogZip = onCall(
@@ -227,7 +233,7 @@ export const createCatalogZip = onCall(
     const images = (catalog.images as CatalogImage[] | undefined) ?? []
     const toZip = isFree
       ? images
-      : images.filter((i) => i.role === 'full' || i.role === 'preview' || i.role === 'hero')
+      : images.filter((i) => i.role === 'full' || isPreviewRole(i.role))
 
     if (toZip.length === 0) {
       throw new HttpsError('failed-precondition', 'No images to zip')
