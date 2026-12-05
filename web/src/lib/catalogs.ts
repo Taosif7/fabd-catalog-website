@@ -54,23 +54,32 @@ export function slugify(title: string): string {
     .replace(/^-|-$/g, '')
 }
 
+function stripUndefined<T extends Record<string, unknown>>(value: T): T {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, v]) => v !== undefined),
+  ) as T
+}
+
 export async function saveCatalog(
   catalog: Omit<Catalog, 'id' | 'createdAt' | 'updatedAt'> & { id?: string },
 ): Promise<string> {
   const id = catalog.id || doc(collection(db, 'catalogs')).id
   const ref = doc(db, 'catalogs', id)
   const existing = await getDoc(ref)
+  const images = catalog.images.map((img) =>
+    stripUndefined({ ...img } as unknown as Record<string, unknown>),
+  ) as CatalogImage[]
   await setDoc(
     ref,
     {
       title: catalog.title,
       slug: catalog.slug || slugify(catalog.title),
       isFree: catalog.isFree,
-      priceLabel: catalog.priceLabel,
+      priceLabel: catalog.priceLabel ?? '',
       featured: catalog.featured,
       sortOrder: catalog.sortOrder,
-      whatsappMessage: catalog.whatsappMessage,
-      images: catalog.images,
+      whatsappMessage: catalog.whatsappMessage ?? '',
+      images,
       updatedAt: serverTimestamp(),
       ...(existing.exists() ? {} : { createdAt: serverTimestamp() }),
     },

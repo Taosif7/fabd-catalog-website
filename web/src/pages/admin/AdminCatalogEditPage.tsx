@@ -69,15 +69,22 @@ export function AdminCatalogEditPage() {
       const normalized = ROLES.flatMap((role) =>
         nextImages
           .filter((i) => i.role === role)
-          .map((img, index) => ({
-            ...img,
-            sortOrder: index,
-            // Watermark derivative path is deterministic once upload finishes
-            wmPath:
-              role === 'preview'
-                ? img.wmPath || `catalogs/${catalog.id}/preview_wm/${img.id}.jpg`
-                : undefined,
-          })),
+          .map((img, index) => {
+            const base = {
+              id: img.id,
+              path: img.path,
+              role,
+              sortOrder: index,
+            }
+            // Firestore rejects undefined; only attach wmPath for previews
+            if (role === 'preview') {
+              return {
+                ...base,
+                wmPath: img.wmPath || `catalogs/${catalog.id}/preview_wm/${img.id}.jpg`,
+              }
+            }
+            return base
+          }),
       )
       await saveCatalog({ ...catalog, ...patch, images: normalized })
       setImages(normalized)
