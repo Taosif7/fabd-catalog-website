@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   DndContext,
@@ -23,33 +23,55 @@ import type { Catalog, CatalogImage, ImageRole } from '../../types/models'
 
 const ROLES: ImageRole[] = ['hero', 'preview', 'full']
 
+type UploadState = {
+  status: 'uploading' | 'saving' | 'done' | 'error'
+  progress: number
+  error?: string
+  localUrl?: string
+  fileName?: string
+}
+
 export function AdminCatalogEditPage() {
   const { id = '' } = useParams()
   const [catalog, setCatalog] = useState<Catalog | null>(null)
   const [images, setImages] = useState<CatalogImage[]>([])
   const [urls, setUrls] = useState<Record<string, string>>({})
+  const [uploads, setUploads] = useState<Record<string, UploadState>>({})
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
 
   useEffect(() => {
     void (async () => {
-      const item = await getCatalog(id)
-      setCatalog(item)
-      if (!item) return
-      setImages(item.images)
-      const map: Record<string, string> = {}
-      await Promise.all(
-        item.images.map(async (img) => {
-          try {
-            map[img.id] = await getPublicUrl(img.path)
-          } catch {
-            /* ignore missing */
-          }
-        }),
-      )
-      setUrls(map)
+      setLoading(true)
+      setLoadError(null)
+      try {
+        const item = await getCatalog(id)
+        setCatalog(item)
+        if (!item) {
+          setLoadError('Catalogue not found')
+          return
+        }
+        setImages(item.images)
+        const map: Record<string, string> = {}
+        await Promise.all(
+          item.images.map(async (img) => {
+            try {
+              map[img.id] = await getPublicUrl(img.path)
+            } catch {
+              /* ignore missing */
+            }
+          }),
+        )
+        setUrls(map)
+      } catch (e) {
+        setLoadError(e instanceof Error ? e.message : 'Failed to load catalogue')
+      } finally {
+        setLoading(false)
+      }
     })()
   }, [id])
 
@@ -61,10 +83,21 @@ export function AdminCatalogEditPage() {
     return map
   }, [images])
 
+  const uploadingCount = Object.values(uploads).filter(
+    (u) => u.status === 'uploading' || u.status === 'saving',
+  ).length
+
+  function patchUpload(imageId: string, patch: Partial<UploadState>) {
+    setUploads((prev) => ({
+      ...prev,
+      [imageId]: { ...(prev[imageId] || { status: 'uploading', progress: 0 }), ...patch },
+    }))
+  }
+
   async function persist(nextImages: CatalogImage[], patch?: Partial<Catalog>) {
     if (!catalog) return
     setBusy(true)
-    setMessage(null)
+    setStatusMsg('Saving…')
     try {
       const normalized = ROLES.flatMap((role) =>
         nextImages
@@ -76,7 +109,6 @@ export function AdminCatalogEditPage() {
               role,
               sortOrder: index,
             }
-            // Firestore rejects undefined; only attach wmPath for previews
             if (role === 'preview') {
               return {
                 ...base,
@@ -89,47 +121,110 @@ export function AdminCatalogEditPage() {
       await saveCatalog({ ...catalog, ...patch, images: normalized })
       setImages(normalized)
       setCatalog({ ...catalog, ...patch, images: normalized })
-      setMessage('Saved')
+      setStatusMsg('Saved')
+      window.setTimeout(() => setStatusMsg(null), 2000)
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : 'Save failed')
+      setStatusMsg(e instanceof Error ? e.message : 'Save failed')
+      throw e
     } finally {
       setBusy(false)
     }
   }
 
-  async function onUpload(files: FileList | null, role: ImageRole) {
-    if (!files || !catalog) return
+  async function onUpload(files: FileList | null, role: ImageRole, inputEl: HTMLInputElement | null) {
+    if (!files?.length || !catalog) return
+    const fileList = Array.from(files)
+    if (inputEl) inputEl.value = ''
+
     setBusy(true)
-    try {
-      const added: CatalogImage[] = []
-      for (const file of Array.from(files)) {
-        const imageId = crypto.randomUUID()
+    setStatusMsg(`Uploading ${fileList.length} image${fileList.length > 1 ? 's' : ''}…`)
+
+    const successful: CatalogImage[] = []
+    const baseImages = images
+    let roleCount = byRole[role].length
+
+    for (const file of fileList) {
+      const imageId = crypto.randomUUID()
+      const localUrl = URL.createObjectURL(file)
+      const pending: CatalogImage = {
+        id: imageId,
+        path: '',
+        role,
+        sortOrder: roleCount,
+      }
+      roleCount += 1
+
+      setImages((prev) => [...prev, pending])
+      setUrls((prev) => ({ ...prev, [imageId]: localUrl }))
+      patchUpload(imageId, {
+        status: 'uploading',
+        progress: 0,
+        localUrl,
+        fileName: file.name,
+      })
+
+      try {
         const path = await uploadCatalogImage({
           catalogId: catalog.id,
           imageId,
           role,
           file,
+          onProgress: (pct) => patchUpload(imageId, { progress: pct, status: 'uploading' }),
         })
-        added.push({
-          id: imageId,
-          path,
-          role,
-          sortOrder: byRole[role].length + added.length,
+        pending.path = path
+        successful.push({ ...pending, path })
+        patchUpload(imageId, { status: 'saving', progress: 100 })
+
+        try {
+          const remoteUrl = await getPublicUrl(path)
+          setUrls((prev) => ({ ...prev, [imageId]: remoteUrl }))
+          URL.revokeObjectURL(localUrl)
+        } catch {
+          // keep local blob preview
+        }
+      } catch (e) {
+        patchUpload(imageId, {
+          status: 'error',
+          error: e instanceof Error ? e.message : 'Upload failed',
         })
-        urls[imageId] = await getPublicUrl(path)
+        setImages((prev) => prev.filter((img) => img.id !== imageId))
+        URL.revokeObjectURL(localUrl)
       }
-      setUrls({ ...urls })
-      const next = [...images, ...added]
-      // hero: keep only latest as hero if multiple
-      const withHeroRule =
-        role === 'hero'
-          ? next.map((img) =>
-              img.role === 'hero' && !added.some((a) => a.id === img.id)
-                ? { ...img, role: 'preview' as ImageRole }
-                : img,
-            )
-          : next
-      await persist(withHeroRule)
+    }
+
+    try {
+      if (successful.length === 0) {
+        setStatusMsg('Upload failed')
+        return
+      }
+
+      let next = [
+        ...baseImages.filter((img) => !successful.some((s) => s.id === img.id)),
+        ...successful,
+      ]
+      if (role === 'hero') {
+        next = next.map((img) =>
+          img.role === 'hero' && !successful.some((s) => s.id === img.id)
+            ? { ...img, role: 'preview' as ImageRole }
+            : img,
+        )
+      }
+
+      await persist(next)
+      for (const item of successful) {
+        patchUpload(item.id, { status: 'done', progress: 100 })
+      }
+      window.setTimeout(() => {
+        setUploads((prev) => {
+          const nextState = { ...prev }
+          for (const item of successful) {
+            if (nextState[item.id]?.status === 'done') delete nextState[item.id]
+          }
+          return nextState
+        })
+      }, 1200)
+    } catch (e) {
+      setStatusMsg(e instanceof Error ? e.message : 'Save failed after upload')
     } finally {
       setBusy(false)
     }
@@ -138,10 +233,10 @@ export function AdminCatalogEditPage() {
   function onDragEnd(event: DragEndEvent) {
     const { active, over } = event
     setActiveId(null)
-    if (!over) return
+    if (!over || busy || uploadingCount > 0) return
 
     const activeImage = images.find((i) => i.id === active.id)
-    if (!activeImage) return
+    if (!activeImage || !activeImage.path) return
 
     const overRole = (String(over.id).startsWith('bucket-')
       ? String(over.id).replace('bucket-', '')
@@ -171,15 +266,46 @@ export function AdminCatalogEditPage() {
     void persist(next)
   }
 
+  if (loading) {
+    return (
+      <div className="stack">
+        <div className="status-bar">
+          <span className="spinner" aria-hidden />
+          Loading catalogue…
+        </div>
+        <div className="card skeleton-block" />
+        <div className="grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }}>
+          <div className="bucket skeleton-block" style={{ minHeight: 180 }} />
+          <div className="bucket skeleton-block" style={{ minHeight: 180 }} />
+          <div className="bucket skeleton-block" style={{ minHeight: 180 }} />
+        </div>
+      </div>
+    )
+  }
+
   if (!catalog) {
-    return <p className="muted">Loading catalogue…</p>
+    return (
+      <div className="stack">
+        <Link to="/admin/catalogs">← Catalogues</Link>
+        <p className="error">{loadError || 'Catalogue not found'}</p>
+      </div>
+    )
   }
 
   return (
     <div className="stack">
-      <div className="row">
+      <div className="row" style={{ justifyContent: 'space-between' }}>
         <Link to="/admin/catalogs">← Catalogues</Link>
-        {message && <span className="muted">{message}</span>}
+        {(busy || statusMsg || uploadingCount > 0) && (
+          <div className={`status-bar ${statusMsg?.toLowerCase().includes('fail') ? 'error' : ''}`}>
+            {(busy || uploadingCount > 0) && <span className="spinner" aria-hidden />}
+            <span>
+              {uploadingCount > 0
+                ? `Uploading ${uploadingCount}…`
+                : statusMsg || 'Working…'}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="card stack">
@@ -187,6 +313,7 @@ export function AdminCatalogEditPage() {
           Title
           <input
             value={catalog.title}
+            disabled={busy}
             onChange={(e) => setCatalog({ ...catalog, title: e.target.value })}
             onBlur={() => void persist(images, { title: catalog.title })}
           />
@@ -196,34 +323,37 @@ export function AdminCatalogEditPage() {
             Price label
             <input
               value={catalog.priceLabel}
+              disabled={busy}
               onChange={(e) => setCatalog({ ...catalog, priceLabel: e.target.value })}
               onBlur={() => void persist(images, { priceLabel: catalog.priceLabel })}
               placeholder="₹499"
             />
           </label>
-          <label>
-            <span>Free catalogue</span>
+          <label className="check-label">
             <input
               type="checkbox"
               checked={catalog.isFree}
+              disabled={busy}
               onChange={(e) => {
                 const isFree = e.target.checked
                 setCatalog({ ...catalog, isFree })
                 void persist(images, { isFree })
               }}
             />
+            Free catalogue
           </label>
-          <label>
-            <span>Featured</span>
+          <label className="check-label">
             <input
               type="checkbox"
               checked={catalog.featured}
+              disabled={busy}
               onChange={(e) => {
                 const featured = e.target.checked
                 setCatalog({ ...catalog, featured })
                 void persist(images, { featured })
               }}
             />
+            Featured
           </label>
         </div>
       </div>
@@ -241,9 +371,11 @@ export function AdminCatalogEditPage() {
               role={role}
               items={byRole[role]}
               urls={urls}
-              busy={busy}
-              onUpload={(files) => void onUpload(files, role)}
+              uploads={uploads}
+              busy={busy || uploadingCount > 0}
+              onUpload={(files, input) => void onUpload(files, role, input)}
               onRemove={(imageId) => {
+                if (busy || uploadingCount > 0) return
                 void persist(images.filter((i) => i.id !== imageId))
               }}
             />
@@ -261,6 +393,7 @@ function Bucket({
   role,
   items,
   urls,
+  uploads,
   busy,
   onUpload,
   onRemove,
@@ -268,10 +401,12 @@ function Bucket({
   role: ImageRole
   items: CatalogImage[]
   urls: Record<string, string>
+  uploads: Record<string, UploadState>
   busy: boolean
-  onUpload: (files: FileList | null) => void
+  onUpload: (files: FileList | null, input: HTMLInputElement | null) => void
   onRemove: (id: string) => void
 }) {
+  const inputRef = useRef<HTMLInputElement>(null)
   const { setNodeRef, isOver } = useDroppable({ id: `bucket-${role}` })
   const title =
     role === 'hero' ? 'Hero (1)' : role === 'preview' ? 'Free preview' : 'Full (locked)'
@@ -279,25 +414,36 @@ function Bucket({
   return (
     <div
       ref={setNodeRef}
-      className="bucket"
-      style={{ outline: isOver ? '2px solid var(--accent)' : undefined }}
+      className={`bucket ${isOver ? 'bucket-over' : ''}`}
     >
-      <h3>{title}</h3>
-      <label className="btn secondary" style={{ display: 'inline-block', marginBottom: '0.75rem' }}>
-        Upload
+      <div className="row" style={{ justifyContent: 'space-between', marginBottom: '0.5rem' }}>
+        <h3 style={{ margin: 0 }}>{title}</h3>
+        <span className="muted">{items.length}</span>
+      </div>
+      <label className={`btn secondary upload-btn ${busy ? 'is-disabled' : ''}`}>
+        {busy ? 'Please wait…' : 'Upload images'}
         <input
+          ref={inputRef}
           hidden
           type="file"
           accept="image/*"
           multiple={role !== 'hero'}
           disabled={busy}
-          onChange={(e) => onUpload(e.target.files)}
+          onChange={(e) => onUpload(e.target.files, inputRef.current)}
         />
       </label>
+      {items.length === 0 && <p className="muted empty-hint">No images yet — upload to see previews here.</p>}
       <SortableContext items={items.map((i) => i.id)} strategy={verticalListSortingStrategy}>
         <div className="dnd-list">
           {items.map((img) => (
-            <SortableImage key={img.id} image={img} url={urls[img.id]} onRemove={() => onRemove(img.id)} />
+            <SortableImage
+              key={img.id}
+              image={img}
+              url={urls[img.id]}
+              upload={uploads[img.id]}
+              busy={busy}
+              onRemove={() => onRemove(img.id)}
+            />
           ))}
         </div>
       </SortableContext>
@@ -308,26 +454,54 @@ function Bucket({
 function SortableImage({
   image,
   url,
+  upload,
+  busy,
   onRemove,
 }: {
   image: CatalogImage
   url?: string
+  upload?: UploadState
+  busy: boolean
   onRemove: () => void
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({ id: image.id })
+  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({
+    id: image.id,
+    disabled: busy || upload?.status === 'uploading' || upload?.status === 'saving',
+  })
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
   }
+  const inFlight = upload?.status === 'uploading' || upload?.status === 'saving'
+  const label = upload?.fileName || image.id.slice(0, 8)
+
   return (
-    <div ref={setNodeRef} style={style} className="dnd-item" {...attributes} {...listeners}>
-      {url ? <img src={url} alt="" /> : <div style={{ width: 64, height: 64, background: '#ddd' }} />}
-      <div style={{ flex: 1 }} className="muted">
-        {image.id.slice(0, 8)}
+    <div ref={setNodeRef} style={style} className={`dnd-item ${inFlight ? 'is-uploading' : ''}`} {...attributes} {...listeners}>
+      <div className="thumb-wrap">
+        {url ? <img src={url} alt={label} /> : <div className="thumb-placeholder" />}
+        {inFlight && (
+          <div className="thumb-overlay">
+            <span className="spinner" aria-hidden />
+            <span>{upload?.status === 'saving' ? 'Saving' : `${upload?.progress ?? 0}%`}</span>
+          </div>
+        )}
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="file-name">{label}</div>
+        {upload?.status === 'uploading' && (
+          <div className="progress-track">
+            <div className="progress-fill" style={{ width: `${upload.progress}%` }} />
+          </div>
+        )}
+        {upload?.status === 'saving' && <div className="muted">Saving to catalogue…</div>}
+        {upload?.status === 'done' && <div className="ok">Uploaded</div>}
+        {upload?.status === 'error' && <div className="error">{upload.error}</div>}
+        {!upload && <div className="muted">{image.role}</div>}
       </div>
       <button
         type="button"
         className="danger"
+        disabled={busy || inFlight}
         onClick={(e) => {
           e.stopPropagation()
           onRemove()

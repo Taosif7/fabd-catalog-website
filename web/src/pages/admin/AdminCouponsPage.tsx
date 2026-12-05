@@ -22,7 +22,11 @@ export function AdminCouponsPage() {
   const [expiresOn, setExpiresOn] = useState(defaultExpiry())
   const [note, setNote] = useState('')
   const [lastUrl, setLastUrl] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [revoking, setRevoking] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
 
   const catalogMap = useMemo(
     () => Object.fromEntries(catalogs.map((c) => [c.id, c])),
@@ -37,12 +41,24 @@ export function AdminCouponsPage() {
   }
 
   useEffect(() => {
-    void refresh()
+    void (async () => {
+      setLoading(true)
+      setError(null)
+      try {
+        await refresh()
+      } catch (e) {
+        setError(e instanceof Error ? e.message : 'Failed to load coupons')
+      } finally {
+        setLoading(false)
+      }
+    })()
   }, [])
 
   async function onCreate() {
     if (!catalogId) return
     setBusy(true)
+    setError(null)
+    setCopied(false)
     try {
       const expiresAt = new Date(`${expiresOn}T23:59:59`)
       const code = await createCoupon({
@@ -56,8 +72,11 @@ export function AdminCouponsPage() {
       const url = redeemUrl(catalog?.slug || catalogId, code)
       setLastUrl(url)
       await navigator.clipboard.writeText(url).catch(() => undefined)
+      setCopied(true)
       setNote('')
       await refresh()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to create coupon')
     } finally {
       setBusy(false)
     }
@@ -65,12 +84,25 @@ export function AdminCouponsPage() {
 
   return (
     <div className="stack">
-      <h1 style={{ margin: 0, fontSize: '1.2rem' }}>Coupons</h1>
+      <div className="row" style={{ justifyContent: 'space-between' }}>
+        <h1 style={{ margin: 0, fontSize: '1.2rem' }}>Coupons</h1>
+        {loading && (
+          <div className="status-bar">
+            <span className="spinner" aria-hidden />
+            Loading…
+          </div>
+        )}
+      </div>
 
       <div className="card stack">
         <label>
           Catalogue
-          <select value={catalogId} onChange={(e) => setCatalogId(e.target.value)}>
+          <select
+            value={catalogId}
+            disabled={busy || loading || catalogs.length === 0}
+            onChange={(e) => setCatalogId(e.target.value)}
+          >
+            {catalogs.length === 0 && <option value="">No catalogues</option>}
             {catalogs.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.title}
@@ -86,6 +118,7 @@ export function AdminCouponsPage() {
               min={1}
               max={50}
               value={maxAccesses}
+              disabled={busy}
               onChange={(e) => setMaxAccesses(Number(e.target.value))}
             />
           </label>
@@ -96,71 +129,105 @@ export function AdminCouponsPage() {
               value={expiresOn}
               max={maxExpiryDate()}
               min={new Date().toISOString().slice(0, 10)}
+              disabled={busy}
               onChange={(e) => setExpiresOn(e.target.value)}
             />
           </label>
         </div>
         <label>
           Note (WhatsApp name / amount)
-          <input value={note} onChange={(e) => setNote(e.target.value)} />
+          <input value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
         </label>
         <button type="button" disabled={busy || !catalogId} onClick={() => void onCreate()}>
-          Generate coupon
+          {busy ? (
+            <>
+              <span className="spinner spinner-light" aria-hidden /> Generating…
+            </>
+          ) : (
+            'Generate coupon'
+          )}
         </button>
+        {error && <p className="error">{error}</p>}
         {lastUrl && (
-          <p className="ok">
-            Redeem URL copied:
-            <br />
-            <code>{lastUrl}</code>
-          </p>
+          <div className="ok stack">
+            <strong>{copied ? 'Redeem URL copied' : 'Redeem URL'}</strong>
+            <code className="url-box">{lastUrl}</code>
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => void navigator.clipboard.writeText(lastUrl).then(() => setCopied(true))}
+            >
+              Copy again
+            </button>
+          </div>
         )}
       </div>
 
       <div className="card" style={{ overflowX: 'auto' }}>
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Code</th>
-              <th>Catalogue</th>
-              <th>Uses</th>
-              <th>Expires</th>
-              <th>Status</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {coupons.map((c) => {
-              const expires =
-                c.expiresAt && typeof c.expiresAt === 'object' && 'toDate' in (c.expiresAt as object)
-                  ? (c.expiresAt as { toDate: () => Date }).toDate().toLocaleDateString()
-                  : '—'
-              return (
-                <tr key={c.code}>
-                  <td>
-                    <code>{c.code}</code>
-                  </td>
-                  <td>{catalogMap[c.catalogId]?.title || c.catalogId}</td>
-                  <td>
-                    {c.accessCount}/{c.maxAccesses}
-                  </td>
-                  <td>{expires}</td>
-                  <td>{c.status}</td>
-                  <td>
-                    {c.status === 'active' && (
-                      <button
-                        type="button"
-                        className="danger"
-                        onClick={() => void revokeCoupon(c.code).then(refresh)}
-                      >
-                        Revoke
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
+        {loading ? (
+          <div className="status-bar">
+            <span className="spinner" aria-hidden />
+            Loading coupons…
+          </div>
+        ) : coupons.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            No coupons yet.
+          </p>
+        ) : (
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Code</th>
+                <th>Catalogue</th>
+                <th>Uses</th>
+                <th>Expires</th>
+                <th>Status</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {coupons.map((c) => {
+                const expires =
+                  c.expiresAt && typeof c.expiresAt === 'object' && 'toDate' in (c.expiresAt as object)
+                    ? (c.expiresAt as { toDate: () => Date }).toDate().toLocaleDateString()
+                    : '—'
+                return (
+                  <tr key={c.code}>
+                    <td>
+                      <code>{c.code}</code>
+                    </td>
+                    <td>{catalogMap[c.catalogId]?.title || c.catalogId}</td>
+                    <td>
+                      {c.accessCount}/{c.maxAccesses}
+                    </td>
+                    <td>{expires}</td>
+                    <td>{c.status}</td>
+                    <td>
+                      {c.status === 'active' && (
+                        <button
+                          type="button"
+                          className="danger"
+                          disabled={revoking === c.code}
+                          onClick={() => {
+                            setRevoking(c.code)
+                            void revokeCoupon(c.code)
+                              .then(refresh)
+                              .catch((e: unknown) =>
+                                setError(e instanceof Error ? e.message : 'Revoke failed'),
+                              )
+                              .finally(() => setRevoking(null))
+                          }}
+                        >
+                          {revoking === c.code ? 'Revoking…' : 'Revoke'}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   )
