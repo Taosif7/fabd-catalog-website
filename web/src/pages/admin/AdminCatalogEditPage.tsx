@@ -42,9 +42,19 @@ export function AdminCatalogEditPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [syncingIds, setSyncingIds] = useState<Set<string>>(() => new Set())
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
   const [viewerIndex, setViewerIndex] = useState<number | null>(null)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }))
+
+  function markSyncing(imageId: string, on: boolean) {
+    setSyncingIds((prev) => {
+      const next = new Set(prev)
+      if (on) next.add(imageId)
+      else next.delete(imageId)
+      return next
+    })
+  }
 
   useEffect(() => {
     void (async () => {
@@ -116,10 +126,17 @@ export function AdminCatalogEditPage() {
     }))
   }
 
-  async function persist(nextImages: CatalogImage[], patch?: Partial<Catalog>) {
+  async function persist(
+    nextImages: CatalogImage[],
+    patch?: Partial<Catalog>,
+    opts?: { quiet?: boolean },
+  ) {
     if (!catalog) return
-    setBusy(true)
-    setStatusMsg('Saving…')
+    const quiet = opts?.quiet === true
+    if (!quiet) {
+      setBusy(true)
+      setStatusMsg('Saving…')
+    }
     try {
       const normalized = ROLES.flatMap((role) =>
         nextImages
@@ -141,13 +158,15 @@ export function AdminCatalogEditPage() {
       await saveCatalog({ ...catalog, ...patch, images: normalized })
       setImages(normalized)
       setCatalog({ ...catalog, ...patch, images: normalized })
-      setStatusMsg('Saved')
-      window.setTimeout(() => setStatusMsg(null), 2000)
+      if (!quiet) {
+        setStatusMsg('Saved')
+        window.setTimeout(() => setStatusMsg(null), 2000)
+      }
     } catch (e) {
       setStatusMsg(e instanceof Error ? e.message : 'Save failed')
       throw e
     } finally {
-      setBusy(false)
+      if (!quiet) setBusy(false)
     }
   }
 
@@ -248,7 +267,10 @@ export function AdminCatalogEditPage() {
     setActiveId(null)
     if (!over || busy || uploadingCount > 0 || !catalog) return
 
-    const activeImage = images.find((i) => i.id === active.id)
+    const imageId = String(active.id)
+    if (syncingIds.has(imageId)) return
+
+    const activeImage = images.find((i) => i.id === imageId)
     if (!activeImage || !activeImage.path) return
 
     const overRole = (String(over.id).startsWith('bucket-')
@@ -283,32 +305,38 @@ export function AdminCatalogEditPage() {
       return
     }
 
-    try {
-      await persist(next)
-      if (roleChanged) {
-        setStatusMsg('Updating storage & watermark…')
-        setBusy(true)
-        const synced = await syncCatalogImageStorage(catalog.id)
-        setImages(synced)
-        setCatalog({ ...catalog, images: synced })
-        const map = { ...urls }
-        await Promise.all(
-          synced.map(async (img) => {
-            try {
-              map[img.id] = await getPublicUrl(img.path)
-            } catch {
-              /* ignore */
-            }
-          }),
+    if (roleChanged) {
+      markSyncing(imageId, true)
+      setStatusMsg('Updating that image…')
+      try {
+        await persist(next, undefined, { quiet: true })
+        const updated = await syncCatalogImageStorage(catalog.id, imageId)
+        setImages((prev) => prev.map((img) => (img.id === updated.id ? updated : img)))
+        setCatalog((prev) =>
+          prev
+            ? { ...prev, images: prev.images.map((img) => (img.id === updated.id ? updated : img)) }
+            : prev,
         )
-        setUrls(map)
+        try {
+          const url = await getPublicUrl(updated.path)
+          setUrls((prev) => ({ ...prev, [updated.id]: url }))
+        } catch {
+          /* ignore */
+        }
         setStatusMsg('Updated')
         window.setTimeout(() => setStatusMsg(null), 2000)
+      } catch (e) {
+        setStatusMsg(e instanceof Error ? e.message : 'Failed to update image role')
+      } finally {
+        markSyncing(imageId, false)
       }
-    } catch (e) {
-      setStatusMsg(e instanceof Error ? e.message : 'Failed to update image role')
-    } finally {
-      setBusy(false)
+      return
+    }
+
+    try {
+      await persist(next)
+    } catch {
+      /* persist already set statusMsg */
     }
   }
 
@@ -341,13 +369,17 @@ export function AdminCatalogEditPage() {
     <div className="stack">
       <div className="row" style={{ justifyContent: 'space-between' }}>
         <Link to="/admin/catalogs">← Catalogues</Link>
-        {(busy || statusMsg || uploadingCount > 0) && (
+        {(busy || statusMsg || uploadingCount > 0 || syncingIds.size > 0) && (
           <div className={`status-bar ${statusMsg?.toLowerCase().includes('fail') ? 'error' : ''}`}>
-            {(busy || uploadingCount > 0) && <span className="spinner" aria-hidden />}
+            {(busy || uploadingCount > 0 || syncingIds.size > 0) && (
+              <span className="spinner" aria-hidden />
+            )}
             <span>
               {uploadingCount > 0
                 ? `Uploading ${uploadingCount}…`
-                : statusMsg || 'Working…'}
+                : syncingIds.size > 0
+                  ? statusMsg || `Updating ${syncingIds.size} image${syncingIds.size > 1 ? 's' : ''}…`
+                  : statusMsg || 'Working…'}
             </span>
           </div>
         )}
@@ -420,6 +452,7 @@ export function AdminCatalogEditPage() {
               items={byRole[role]}
               urls={urls}
               uploads={uploads}
+              syncingIds={syncingIds}
               busy={busy || uploadingCount > 0}
               hide={catalog.isFree && role === 'full'}
               onUpload={(files, input) => void onUpload(files, role, input)}
@@ -428,7 +461,7 @@ export function AdminCatalogEditPage() {
                 if (idx >= 0) setViewerIndex(idx)
               }}
               onRemove={(imageId) => {
-                if (busy || uploadingCount > 0) return
+                if (busy || uploadingCount > 0 || syncingIds.has(imageId)) return
                 void persist(images.filter((i) => i.id !== imageId))
               }}
             />
@@ -456,6 +489,7 @@ function Bucket({
   items,
   urls,
   uploads,
+  syncingIds,
   busy,
   hide,
   onUpload,
@@ -466,6 +500,7 @@ function Bucket({
   items: CatalogImage[]
   urls: Record<string, string>
   uploads: Record<string, UploadState>
+  syncingIds: Set<string>
   busy: boolean
   hide?: boolean
   onUpload: (files: FileList | null, input: HTMLInputElement | null) => void
@@ -513,6 +548,7 @@ function Bucket({
               url={urls[img.id]}
               upload={uploads[img.id]}
               busy={busy}
+              syncing={syncingIds.has(img.id)}
               isHero={role === 'preview' && index === 0}
               onOpen={() => onOpen(img.id)}
               onRemove={() => onRemove(img.id)}
@@ -529,6 +565,7 @@ function SortableImage({
   url,
   upload,
   busy,
+  syncing,
   isHero,
   onRemove,
   onOpen,
@@ -537,36 +574,50 @@ function SortableImage({
   url?: string
   upload?: UploadState
   busy: boolean
+  syncing: boolean
   isHero?: boolean
   onRemove: () => void
   onOpen: () => void
 }) {
+  const inFlight = upload?.status === 'uploading' || upload?.status === 'saving'
+  const locked = busy || syncing || inFlight
   const { attributes, listeners, setNodeRef, transform, transition } = useSortable({
     id: image.id,
-    disabled: busy || upload?.status === 'uploading' || upload?.status === 'saving',
+    disabled: locked,
   })
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
   }
-  const inFlight = upload?.status === 'uploading' || upload?.status === 'saving'
   const label = upload?.fileName || image.id.slice(0, 8)
 
   return (
-    <div ref={setNodeRef} style={style} className={`dnd-item ${inFlight ? 'is-uploading' : ''}`} {...attributes} {...listeners}>
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`dnd-item ${inFlight || syncing ? 'is-uploading' : ''}`}
+      {...attributes}
+      {...listeners}
+    >
       <button
         type="button"
         className="thumb-wrap thumb-button"
         onClick={(e) => {
           e.stopPropagation()
-          if (url && !inFlight) onOpen()
+          if (url && !inFlight && !syncing) onOpen()
         }}
       >
         {url ? <img src={url} alt={label} /> : <div className="thumb-placeholder" />}
-        {inFlight && (
+        {(inFlight || syncing) && (
           <div className="thumb-overlay">
             <span className="spinner" aria-hidden />
-            <span>{upload?.status === 'saving' ? 'Saving' : `${upload?.progress ?? 0}%`}</span>
+            <span>
+              {syncing
+                ? 'Updating'
+                : upload?.status === 'saving'
+                  ? 'Saving'
+                  : `${upload?.progress ?? 0}%`}
+            </span>
           </div>
         )}
       </button>
@@ -580,6 +631,7 @@ function SortableImage({
             <div className="progress-fill" style={{ width: `${upload.progress}%` }} />
           </div>
         )}
+        {syncing && <div className="muted">Updating storage…</div>}
         {upload?.status === 'saving' && <div className="muted">Saving to catalogue…</div>}
         {upload?.status === 'done' && <div className="ok">Uploaded</div>}
         {upload?.status === 'error' && <div className="error">{upload.error}</div>}
@@ -587,7 +639,7 @@ function SortableImage({
       <button
         type="button"
         className="danger"
-        disabled={busy || inFlight}
+        disabled={locked}
         onClick={(e) => {
           e.stopPropagation()
           onRemove()

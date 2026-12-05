@@ -117,12 +117,14 @@ export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (
 /**
  * After drag between Preview/Locked, rehome files and (re)generate watermarks.
  * Locked files live under full/; preview under images/ + preview_wm/.
+ * Pass imageId to sync only that item (fast path for DnD).
  */
 export const syncCatalogImageStorage = onCall(
   { timeoutSeconds: 300, memory: '1GiB' },
   async (request) => {
     requireAdmin(request)
     const catalogId = String(request.data?.catalogId ?? '')
+    const onlyImageId = request.data?.imageId ? String(request.data.imageId) : ''
     if (!catalogId) throw new HttpsError('invalid-argument', 'catalogId required')
 
     const catalogRef = db.collection('catalogs').doc(catalogId)
@@ -130,9 +132,18 @@ export const syncCatalogImageStorage = onCall(
     if (!snap.exists) throw new HttpsError('not-found', 'Catalogue not found')
 
     const images = [...((snap.data()?.images as CatalogImage[] | undefined) ?? [])]
-    let changed = false
+    const indices = onlyImageId
+      ? (() => {
+          const idx = images.findIndex((img) => img.id === onlyImageId)
+          if (idx < 0) throw new HttpsError('not-found', 'Image not found')
+          return [idx]
+        })()
+      : images.map((_, idx) => idx)
 
-    for (let i = 0; i < images.length; i++) {
+    let changed = false
+    let updatedImage: CatalogImage | null = null
+
+    for (const i of indices) {
       const img = images[i]!
       const role = isPreviewRole(img.role) ? 'preview' : 'full'
 
@@ -150,11 +161,18 @@ export const syncCatalogImageStorage = onCall(
           changed = true
         }
         if (!sourcePath.includes('/images/')) {
-          // Unexpected path — still try watermark from current path after copy attempt
           continue
         }
         const wmPath = await writeWatermark(catalogId, img.id, sourcePath)
-        images[i] = { ...img, role: 'preview', path: sourcePath, wmPath, sortOrder: img.sortOrder }
+        const nextImg: CatalogImage = {
+          ...img,
+          role: 'preview',
+          path: sourcePath,
+          wmPath,
+          sortOrder: img.sortOrder,
+        }
+        images[i] = nextImg
+        updatedImage = nextImg
         changed = true
       } else {
         let sourcePath = img.path
@@ -177,7 +195,14 @@ export const syncCatalogImageStorage = onCall(
           changed = true
         }
         const { wmPath: _removed, ...rest } = img
-        images[i] = { ...rest, role: 'full', path: sourcePath, sortOrder: img.sortOrder }
+        const nextImg: CatalogImage = {
+          ...rest,
+          role: 'full',
+          path: sourcePath,
+          sortOrder: img.sortOrder,
+        }
+        images[i] = nextImg
+        updatedImage = nextImg
         changed = true
       }
     }
@@ -186,7 +211,7 @@ export const syncCatalogImageStorage = onCall(
       await catalogRef.update({ images, updatedAt: admin.firestore.FieldValue.serverTimestamp() })
     }
 
-    return { ok: true, images }
+    return { ok: true, images, image: updatedImage }
   },
 )
 

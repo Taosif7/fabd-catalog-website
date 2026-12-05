@@ -47,12 +47,18 @@ export async function getCatalogImageUrl(image: CatalogImage): Promise<string> {
   return getPublicUrl(image.path)
 }
 
-/** Rehome files Preview↔Locked and (re)generate watermarks after role changes. */
-export async function syncCatalogImageStorage(catalogId: string): Promise<CatalogImage[]> {
-  const callable = httpsCallable<{ catalogId: string }, { ok: boolean; images: CatalogImage[] }>(
-    functions,
-    'syncCatalogImageStorage',
-  )
-  const result = await callable({ catalogId })
-  return result.data.images
+/** Rehome one image Preview↔Locked and (re)generate its watermark. */
+export async function syncCatalogImageStorage(
+  catalogId: string,
+  imageId: string,
+): Promise<CatalogImage> {
+  const callable = httpsCallable<
+    { catalogId: string; imageId: string },
+    { ok: boolean; image: CatalogImage }
+  >(functions, 'syncCatalogImageStorage')
+  const result = await callable({ catalogId, imageId })
+  if (!result.data.image) {
+    throw new Error('Sync did not return the updated image')
+  }
+  return result.data.image
 }
