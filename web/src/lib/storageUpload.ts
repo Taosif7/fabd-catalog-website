@@ -1,5 +1,6 @@
 import { ref, uploadBytesResumable, getDownloadURL } from 'firebase/storage'
-import { storage } from './firebase'
+import { httpsCallable } from 'firebase/functions'
+import { storage, functions } from './firebase'
 import type { CatalogImage, ImageRole } from '../types/models'
 
 export async function uploadCatalogImage(opts: {
@@ -44,4 +45,14 @@ export async function getCatalogImageUrl(image: CatalogImage): Promise<string> {
     }
   }
   return getPublicUrl(image.path)
+}
+
+/** Rehome files Preview↔Locked and (re)generate watermarks after role changes. */
+export async function syncCatalogImageStorage(catalogId: string): Promise<CatalogImage[]> {
+  const callable = httpsCallable<{ catalogId: string }, { ok: boolean; images: CatalogImage[] }>(
+    functions,
+    'syncCatalogImageStorage',
+  )
+  const result = await callable({ catalogId })
+  return result.data.images
 }

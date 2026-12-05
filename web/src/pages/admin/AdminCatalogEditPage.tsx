@@ -18,7 +18,7 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { getCatalog, saveCatalog } from '../../lib/catalogs'
-import { getPublicUrl, uploadCatalogImage } from '../../lib/storageUpload'
+import { getPublicUrl, syncCatalogImageStorage, uploadCatalogImage } from '../../lib/storageUpload'
 import type { Catalog, CatalogImage, ImageRole } from '../../types/models'
 import { ImageViewer, type ViewerImage } from '../../components/ImageViewer'
 
@@ -243,10 +243,10 @@ export function AdminCatalogEditPage() {
     }
   }
 
-  function onDragEnd(event: DragEndEvent) {
+  async function onDragEnd(event: DragEndEvent) {
     const { active, over } = event
     setActiveId(null)
-    if (!over || busy || uploadingCount > 0) return
+    if (!over || busy || uploadingCount > 0 || !catalog) return
 
     const activeImage = images.find((i) => i.id === active.id)
     if (!activeImage || !activeImage.path) return
@@ -258,8 +258,18 @@ export function AdminCatalogEditPage() {
     if (!overRole) return
 
     let next = [...images]
-    if (activeImage.role !== overRole) {
-      next = next.map((img) => (img.id === activeImage.id ? { ...img, role: overRole } : img))
+    const roleChanged = activeImage.role !== overRole
+    if (roleChanged) {
+      next = next.map((img) =>
+        img.id === activeImage.id
+          ? {
+              ...img,
+              role: overRole,
+              // Clear stale watermark when leaving preview; regenerate after sync
+              ...(overRole === 'full' ? { wmPath: undefined } : {}),
+            }
+          : img,
+      )
     } else if (active.id !== over.id && !String(over.id).startsWith('bucket-')) {
       const same = next.filter((i) => i.role === overRole).sort((a, b) => a.sortOrder - b.sortOrder)
       const oldIndex = same.findIndex((i) => i.id === active.id)
@@ -269,9 +279,37 @@ export function AdminCatalogEditPage() {
         sortOrder: index,
       }))
       next = [...next.filter((i) => i.role !== overRole), ...reordered]
+    } else {
+      return
     }
 
-    void persist(next)
+    try {
+      await persist(next)
+      if (roleChanged) {
+        setStatusMsg('Updating storage & watermark…')
+        setBusy(true)
+        const synced = await syncCatalogImageStorage(catalog.id)
+        setImages(synced)
+        setCatalog({ ...catalog, images: synced })
+        const map = { ...urls }
+        await Promise.all(
+          synced.map(async (img) => {
+            try {
+              map[img.id] = await getPublicUrl(img.path)
+            } catch {
+              /* ignore */
+            }
+          }),
+        )
+        setUrls(map)
+        setStatusMsg('Updated')
+        window.setTimeout(() => setStatusMsg(null), 2000)
+      }
+    } catch (e) {
+      setStatusMsg(e instanceof Error ? e.message : 'Failed to update image role')
+    } finally {
+      setBusy(false)
+    }
   }
 
   if (loading) {

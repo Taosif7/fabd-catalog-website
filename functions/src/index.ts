@@ -52,22 +52,17 @@ function asDate(value: admin.firestore.Timestamp | Date | undefined): Date | nul
   return null
 }
 
-// Storage bucket is in us-east1; trigger region must match the bucket.
-export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (event) => {
-  const object = event.data
-  const filePath = object.name
-  if (!filePath) return
+function requireAdmin(request: { auth?: { token: Record<string, unknown> } | null }) {
+  if (!request.auth) {
+    throw new HttpsError('unauthenticated', 'Sign in required')
+  }
+  if (request.auth.token.admin !== true) {
+    throw new HttpsError('permission-denied', 'Admin only')
+  }
+}
 
-  // Only watermark files uploaded as preview candidates under images/
-  // Watermark is applied when catalog marks role=preview; also watermark any image under images/ for safety
-  const match = /^catalogs\/([^/]+)\/images\/([^/]+)$/.exec(filePath)
-  if (!match) return
-
-  const [, catalogId, imageId] = match
-  const file = bucket().file(filePath)
-  const [buf] = await file.download()
-
-  // Dense filler watermark tile (repeated across the image)
+async function writeWatermark(catalogId: string, imageId: string, sourcePath: string): Promise<string> {
+  const [buf] = await bucket().file(sourcePath).download()
   const tileSvg = Buffer.from(`<svg width="280" height="160" xmlns="http://www.w3.org/2000/svg">
   <rect width="280" height="160" fill="rgba(0,0,0,0.06)"/>
   <g transform="rotate(-28 140 80)" font-family="Arial, Helvetica, sans-serif" font-weight="700">
@@ -79,13 +74,7 @@ export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (
 </svg>`)
 
   const watermarked = await sharp(buf)
-    .composite([
-      {
-        input: tileSvg,
-        gravity: 'northwest',
-        tile: true,
-      },
-    ])
+    .composite([{ input: tileSvg, gravity: 'northwest', tile: true }])
     .jpeg({ quality: 82 })
     .toBuffer()
 
@@ -94,6 +83,24 @@ export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (
     contentType: 'image/jpeg',
     metadata: { cacheControl: 'public,max-age=31536000' },
   })
+  return wmPath
+}
+
+async function copyObject(fromPath: string, toPath: string): Promise<void> {
+  await bucket().file(fromPath).copy(bucket().file(toPath))
+}
+
+// Storage bucket is in us-east1; trigger region must match the bucket.
+export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (event) => {
+  const object = event.data
+  const filePath = object.name
+  if (!filePath) return
+
+  const match = /^catalogs\/([^/]+)\/images\/([^/]+)$/.exec(filePath)
+  if (!match) return
+
+  const [, catalogId, imageId] = match
+  const wmPath = await writeWatermark(catalogId, imageId, filePath)
 
   const catalogRef = db.collection('catalogs').doc(catalogId)
   await db.runTransaction(async (tx) => {
@@ -106,6 +113,82 @@ export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (
     tx.update(catalogRef, { images: next })
   })
 })
+
+/**
+ * After drag between Preview/Locked, rehome files and (re)generate watermarks.
+ * Locked files live under full/; preview under images/ + preview_wm/.
+ */
+export const syncCatalogImageStorage = onCall(
+  { timeoutSeconds: 300, memory: '1GiB' },
+  async (request) => {
+    requireAdmin(request)
+    const catalogId = String(request.data?.catalogId ?? '')
+    if (!catalogId) throw new HttpsError('invalid-argument', 'catalogId required')
+
+    const catalogRef = db.collection('catalogs').doc(catalogId)
+    const snap = await catalogRef.get()
+    if (!snap.exists) throw new HttpsError('not-found', 'Catalogue not found')
+
+    const images = [...((snap.data()?.images as CatalogImage[] | undefined) ?? [])]
+    let changed = false
+
+    for (let i = 0; i < images.length; i++) {
+      const img = images[i]!
+      const role = isPreviewRole(img.role) ? 'preview' : 'full'
+
+      if (role === 'preview') {
+        let sourcePath = img.path
+        const targetPath = `catalogs/${catalogId}/images/${img.id}`
+        if (sourcePath.includes('/full/')) {
+          await copyObject(sourcePath, targetPath)
+          try {
+            await bucket().file(sourcePath).delete()
+          } catch {
+            /* ignore */
+          }
+          sourcePath = targetPath
+          changed = true
+        }
+        if (!sourcePath.includes('/images/')) {
+          // Unexpected path — still try watermark from current path after copy attempt
+          continue
+        }
+        const wmPath = await writeWatermark(catalogId, img.id, sourcePath)
+        images[i] = { ...img, role: 'preview', path: sourcePath, wmPath, sortOrder: img.sortOrder }
+        changed = true
+      } else {
+        let sourcePath = img.path
+        const targetPath = `catalogs/${catalogId}/full/${img.id}`
+        if (sourcePath.includes('/images/')) {
+          await copyObject(sourcePath, targetPath)
+          try {
+            await bucket().file(sourcePath).delete()
+          } catch {
+            /* ignore */
+          }
+          if (img.wmPath) {
+            try {
+              await bucket().file(img.wmPath).delete()
+            } catch {
+              /* ignore */
+            }
+          }
+          sourcePath = targetPath
+          changed = true
+        }
+        const { wmPath: _removed, ...rest } = img
+        images[i] = { ...rest, role: 'full', path: sourcePath, sortOrder: img.sortOrder }
+        changed = true
+      }
+    }
+
+    if (changed) {
+      await catalogRef.update({ images, updatedAt: admin.firestore.FieldValue.serverTimestamp() })
+    }
+
+    return { ok: true, images }
+  },
+)
 
 export const redeemCoupon = onCall(async (request) => {
   const code = String(request.data?.code ?? '').trim().toUpperCase()
