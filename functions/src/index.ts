@@ -162,22 +162,25 @@ export const redeemCoupon = onCall(async (request) => {
     return { ...result, fullImageUrls: [] as string[] }
   }
 
+  // Unlock is valid even if signed URL generation fails; download uses createCatalogZip.
   const catalogSnap = await db.collection('catalogs').doc(catalogId).get()
   const images = (catalogSnap.data()?.images as CatalogImage[] | undefined) ?? []
   const fullImages = images
-    .filter((i) => i.role === 'full' || i.role === 'preview' || i.role === 'hero')
+    .filter((i) => i.role === 'full' && i.path)
     .sort((a, b) => a.sortOrder - b.sortOrder)
 
-  const fullImageUrls = await Promise.all(
-    fullImages.map(async (img) => {
-      const path = img.role === 'full' ? img.path : img.path
-      const [url] = await bucket().file(path).getSignedUrl({
+  const fullImageUrls: string[] = []
+  for (const img of fullImages) {
+    try {
+      const [url] = await bucket().file(img.path).getSignedUrl({
         action: 'read',
         expires: Date.now() + 60 * 60 * 1000,
       })
-      return url
-    }),
-  )
+      fullImageUrls.push(url)
+    } catch (err) {
+      console.error('Failed to sign full image URL', img.path, err)
+    }
+  }
 
   return { ...result, fullImageUrls }
 })

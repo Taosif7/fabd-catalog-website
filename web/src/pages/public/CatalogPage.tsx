@@ -55,7 +55,11 @@ export function CatalogPage() {
           }
         }
       } catch (e) {
-        setError(e instanceof Error ? e.message : 'Failed to load catalogue')
+        const message =
+          e && typeof e === 'object' && 'message' in e
+            ? String((e as { message: unknown }).message)
+            : 'Failed to load catalogue'
+        setError(message)
       }
     })()
   }, [slug, couponCode])
