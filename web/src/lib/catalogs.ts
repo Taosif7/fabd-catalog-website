@@ -54,10 +54,17 @@ export function slugify(title: string): string {
     .replace(/^-|-$/g, '')
 }
 
-function stripUndefined<T extends Record<string, unknown>>(value: T): T {
-  return Object.fromEntries(
-    Object.entries(value).filter(([, v]) => v !== undefined),
-  ) as T
+function sanitizeImage(img: CatalogImage): CatalogImage {
+  const out: CatalogImage = {
+    id: img.id,
+    path: img.path,
+    role: img.role,
+    sortOrder: img.sortOrder,
+  }
+  if (img.wmPath) {
+    out.wmPath = img.wmPath
+  }
+  return out
 }
 
 export async function saveCatalog(
@@ -66,9 +73,6 @@ export async function saveCatalog(
   const id = catalog.id || doc(collection(db, 'catalogs')).id
   const ref = doc(db, 'catalogs', id)
   const existing = await getDoc(ref)
-  const images = catalog.images.map((img) =>
-    stripUndefined({ ...img } as unknown as Record<string, unknown>),
-  ) as CatalogImage[]
   await setDoc(
     ref,
     {
@@ -79,7 +83,7 @@ export async function saveCatalog(
       featured: catalog.featured,
       sortOrder: catalog.sortOrder,
       whatsappMessage: catalog.whatsappMessage ?? '',
-      images,
+      images: catalog.images.map(sanitizeImage),
       updatedAt: serverTimestamp(),
       ...(existing.exists() ? {} : { createdAt: serverTimestamp() }),
     },
