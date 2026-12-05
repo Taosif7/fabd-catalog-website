@@ -6,7 +6,7 @@ import {
   getLockedImages,
   getPreviewImages,
 } from '../../lib/catalogs'
-import { getCatalogImageUrl, getPublicUrl } from '../../lib/storageUpload'
+import { getCatalogImageUrl, getPublicUrlWithFallback } from '../../lib/storageUpload'
 import { buildWhatsAppUnlockUrl } from '../../lib/whatsapp'
 import { redeemCoupon, requestCatalogZip } from '../../lib/coupons'
 import { getOrCreateSessionId } from '../../lib/session'
@@ -62,7 +62,7 @@ export function CatalogPage() {
           await Promise.all(
             [...previews, ...getLockedImages(item)].map(async (img) => {
               try {
-                map[img.id] = await getPublicUrl(img.path)
+                map[img.id] = await getPublicUrlWithFallback(img.path)
               } catch {
                 /* ignore */
               }
@@ -71,7 +71,11 @@ export function CatalogPage() {
         } else {
           await Promise.all(
             previews.map(async (img) => {
-              map[img.id] = await getCatalogImageUrl(img)
+              try {
+                map[img.id] = await getCatalogImageUrl(img)
+              } catch {
+                /* ignore missing / stale path */
+              }
             }),
           )
         }
@@ -94,7 +98,7 @@ export function CatalogPage() {
             await Promise.all(
               previews.map(async (img) => {
                 try {
-                  map[img.id] = await getPublicUrl(img.path)
+                  map[img.id] = await getPublicUrlWithFallback(img.path)
                 } catch {
                   /* keep previous */
                 }

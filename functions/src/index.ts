@@ -87,7 +87,33 @@ async function writeWatermark(catalogId: string, imageId: string, sourcePath: st
 }
 
 async function copyObject(fromPath: string, toPath: string): Promise<void> {
+  if (fromPath === toPath) return
   await bucket().file(fromPath).copy(bucket().file(toPath))
+}
+
+async function fileExists(path: string): Promise<boolean> {
+  const [exists] = await bucket().file(path).exists()
+  return exists
+}
+
+/** Find a real object for this image (handles stale Firestore paths after moves). */
+async function findImageObject(
+  catalogId: string,
+  imageId: string,
+  currentPath: string,
+): Promise<string> {
+  const candidates = [
+    currentPath,
+    `catalogs/${catalogId}/images/${imageId}`,
+    `catalogs/${catalogId}/full/${imageId}`,
+  ].filter(Boolean)
+  const seen = new Set<string>()
+  for (const path of candidates) {
+    if (seen.has(path)) continue
+    seen.add(path)
+    if (await fileExists(path)) return path
+  }
+  throw new HttpsError('not-found', `Image file missing for ${imageId}`)
 }
 
 // Storage bucket is in us-east1; trigger region must match the bucket.
@@ -118,6 +144,7 @@ export const onPreviewUpload = onObjectFinalized({ region: 'us-east1' }, async (
  * After drag between Preview/Locked, rehome files and (re)generate watermarks.
  * Locked files live under full/; preview under images/ + preview_wm/.
  * Pass imageId to sync only that item (fast path for DnD).
+ * Keeps the source object after copy so a stale Firestore path still resolves.
  */
 export const syncCatalogImageStorage = onCall(
   { timeoutSeconds: 300, memory: '1GiB' },
@@ -140,78 +167,93 @@ export const syncCatalogImageStorage = onCall(
         })()
       : images.map((_, idx) => idx)
 
-    let changed = false
-    let updatedImage: CatalogImage | null = null
+    type Patch = { index: number; next: CatalogImage }
+    const patches: Patch[] = []
 
     for (const i of indices) {
       const img = images[i]!
       const role = isPreviewRole(img.role) ? 'preview' : 'full'
+      const foundPath = await findImageObject(catalogId, img.id, img.path)
+      const targetPath =
+        role === 'preview'
+          ? `catalogs/${catalogId}/images/${img.id}`
+          : `catalogs/${catalogId}/full/${img.id}`
+
+      await copyObject(foundPath, targetPath)
 
       if (role === 'preview') {
-        let sourcePath = img.path
-        const targetPath = `catalogs/${catalogId}/images/${img.id}`
-        if (sourcePath.includes('/full/')) {
-          await copyObject(sourcePath, targetPath)
-          try {
-            await bucket().file(sourcePath).delete()
-          } catch {
-            /* ignore */
-          }
-          sourcePath = targetPath
-          changed = true
-        }
-        if (!sourcePath.includes('/images/')) {
-          continue
-        }
-        const wmPath = await writeWatermark(catalogId, img.id, sourcePath)
-        const nextImg: CatalogImage = {
-          ...img,
-          role: 'preview',
-          path: sourcePath,
-          wmPath,
-          sortOrder: img.sortOrder,
-        }
-        images[i] = nextImg
-        updatedImage = nextImg
-        changed = true
+        const wmPath = await writeWatermark(catalogId, img.id, targetPath)
+        patches.push({
+          index: i,
+          next: {
+            ...img,
+            role: 'preview',
+            path: targetPath,
+            wmPath,
+            sortOrder: img.sortOrder,
+          },
+        })
       } else {
-        let sourcePath = img.path
-        const targetPath = `catalogs/${catalogId}/full/${img.id}`
-        if (sourcePath.includes('/images/')) {
-          await copyObject(sourcePath, targetPath)
-          try {
-            await bucket().file(sourcePath).delete()
-          } catch {
-            /* ignore */
-          }
-          if (img.wmPath) {
-            try {
-              await bucket().file(img.wmPath).delete()
-            } catch {
-              /* ignore */
-            }
-          }
-          sourcePath = targetPath
-          changed = true
-        }
         const { wmPath: _removed, ...rest } = img
-        const nextImg: CatalogImage = {
-          ...rest,
-          role: 'full',
-          path: sourcePath,
-          sortOrder: img.sortOrder,
-        }
-        images[i] = nextImg
-        updatedImage = nextImg
-        changed = true
+        patches.push({
+          index: i,
+          next: {
+            ...rest,
+            role: 'full',
+            path: targetPath,
+            sortOrder: img.sortOrder,
+          },
+        })
       }
     }
 
-    if (changed) {
-      await catalogRef.update({ images, updatedAt: admin.firestore.FieldValue.serverTimestamp() })
+    let updatedImage: CatalogImage | null = null
+
+    if (patches.length > 0) {
+      await db.runTransaction(async (tx) => {
+        const fresh = await tx.get(catalogRef)
+        if (!fresh.exists) throw new HttpsError('not-found', 'Catalogue not found')
+        const latest = [...((fresh.data()?.images as CatalogImage[] | undefined) ?? [])]
+        for (const patch of patches) {
+          const idx = latest.findIndex((img) => img.id === patch.next.id)
+          if (idx < 0) continue
+          const current = latest[idx]!
+          const freshRole = isPreviewRole(current.role) ? 'preview' : 'full'
+          const patchRole = isPreviewRole(patch.next.role) ? 'preview' : 'full'
+          // Role changed again while copying — leave storage for the next sync
+          if (freshRole !== patchRole) continue
+
+          if (freshRole === 'preview') {
+            latest[idx] = {
+              ...current,
+              role: 'preview',
+              path: patch.next.path,
+              ...(patch.next.wmPath ? { wmPath: patch.next.wmPath } : {}),
+            }
+          } else {
+            const { wmPath: _drop, ...rest } = current
+            latest[idx] = {
+              ...rest,
+              role: 'full',
+              path: patch.next.path,
+            }
+          }
+          updatedImage = latest[idx]!
+        }
+        tx.update(catalogRef, {
+          images: latest,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        })
+      })
     }
 
-    return { ok: true, images, image: updatedImage }
+    const finalSnap = await catalogRef.get()
+    const finalImages = (finalSnap.data()?.images as CatalogImage[] | undefined) ?? []
+    if (onlyImageId) {
+      updatedImage = finalImages.find((img) => img.id === onlyImageId) ?? updatedImage
+    }
+
+    return { ok: true, images: finalImages, image: updatedImage }
   },
 )
 

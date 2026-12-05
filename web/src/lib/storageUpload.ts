@@ -35,6 +35,24 @@ export async function getPublicUrl(path: string): Promise<string> {
   return getDownloadURL(ref(storage, path))
 }
 
+/** Alternate folder if a Preview↔Locked move left a stale path. */
+export function alternateStoragePath(path: string): string | null {
+  if (path.includes('/full/')) return path.replace('/full/', '/images/')
+  if (path.includes('/images/')) return path.replace('/images/', '/full/')
+  return null
+}
+
+/** Resolve a download URL, trying the other folder when the stored path 404s. */
+export async function getPublicUrlWithFallback(path: string): Promise<string> {
+  try {
+    return await getPublicUrl(path)
+  } catch (err) {
+    const alt = alternateStoragePath(path)
+    if (!alt) throw err
+    return getPublicUrl(alt)
+  }
+}
+
 /** Prefer watermarked preview when present; fall back to original if wm missing. */
 export async function getCatalogImageUrl(image: CatalogImage): Promise<string> {
   if (image.role === 'preview' && image.wmPath) {
@@ -44,7 +62,25 @@ export async function getCatalogImageUrl(image: CatalogImage): Promise<string> {
       // Watermark may not be ready yet (or failed) — use original
     }
   }
-  return getPublicUrl(image.path)
+  return getPublicUrlWithFallback(image.path)
+}
+
+/** Prefer the path whose folder matches the image role (avoids stale post-move paths). */
+export function pickStorageFields(
+  role: ImageRole,
+  local: CatalogImage,
+  server?: CatalogImage,
+): { path: string; wmPath?: string } {
+  const folder = role === 'full' ? '/full/' : '/images/'
+  const path =
+    (local.path?.includes(folder) && local.path) ||
+    (server?.path?.includes(folder) && server.path) ||
+    local.path ||
+    server?.path ||
+    ''
+  if (role === 'full') return { path }
+  const wmPath = local.wmPath || server?.wmPath
+  return wmPath ? { path, wmPath } : { path }
 }
 
 /** Rehome one image Preview↔Locked and (re)generate its watermark. */

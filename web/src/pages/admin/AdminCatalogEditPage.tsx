@@ -18,7 +18,13 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { getCatalog, saveCatalog } from '../../lib/catalogs'
-import { getPublicUrl, syncCatalogImageStorage, uploadCatalogImage } from '../../lib/storageUpload'
+import {
+  getPublicUrl,
+  getPublicUrlWithFallback,
+  pickStorageFields,
+  syncCatalogImageStorage,
+  uploadCatalogImage,
+} from '../../lib/storageUpload'
 import type { Catalog, CatalogImage, ImageRole } from '../../types/models'
 import { ImageViewer, type ViewerImage } from '../../components/ImageViewer'
 
@@ -69,16 +75,60 @@ export function AdminCatalogEditPage() {
         }
         setImages(item.images)
         const map: Record<string, string> = {}
+        const toHeal: CatalogImage[] = []
         await Promise.all(
           item.images.map(async (img) => {
+            if (!img.path) {
+              toHeal.push(img)
+              return
+            }
+            const folder = img.role === 'full' ? '/full/' : '/images/'
+            const folderMismatch = !img.path.includes(folder)
             try {
               map[img.id] = await getPublicUrl(img.path)
+              if (folderMismatch) toHeal.push(img)
             } catch {
-              /* ignore missing */
+              try {
+                map[img.id] = await getPublicUrlWithFallback(img.path)
+              } catch {
+                /* still missing */
+              }
+              toHeal.push(img)
             }
           }),
         )
         setUrls(map)
+
+        // Heal stale paths left by concurrent Preview↔Locked saves
+        if (toHeal.length > 0) {
+          void (async () => {
+            for (const img of toHeal) {
+              try {
+                markSyncing(img.id, true)
+                const updated = await syncCatalogImageStorage(item.id, img.id)
+                setImages((prev) => prev.map((row) => (row.id === updated.id ? updated : row)))
+                setCatalog((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        images: prev.images.map((row) => (row.id === updated.id ? updated : row)),
+                      }
+                    : prev,
+                )
+                try {
+                  const url = await getPublicUrlWithFallback(updated.path)
+                  setUrls((prev) => ({ ...prev, [updated.id]: url }))
+                } catch {
+                  /* ignore */
+                }
+              } catch {
+                /* ignore heal errors */
+              } finally {
+                markSyncing(img.id, false)
+              }
+            }
+          })()
+        }
       } catch (e) {
         setLoadError(e instanceof Error ? e.message : 'Failed to load catalogue')
       } finally {
@@ -138,21 +188,22 @@ export function AdminCatalogEditPage() {
       setStatusMsg('Saving…')
     }
     try {
+      // Merge storage paths from server so a concurrent sync isn't overwritten
+      const latest = await getCatalog(catalog.id)
+      const serverById = Object.fromEntries((latest?.images ?? []).map((img) => [img.id, img]))
+
       const normalized = ROLES.flatMap((role) =>
         nextImages
           .filter((i) => i.role === role)
           .map((img, index) => {
-            const base = {
+            const fields = pickStorageFields(role, img, serverById[img.id])
+            return {
               id: img.id,
-              path: img.path,
               role,
               sortOrder: index,
+              path: fields.path,
+              ...(fields.wmPath ? { wmPath: fields.wmPath } : {}),
             }
-            // Only keep wmPath if Cloud Function already wrote it — never invent a missing path
-            if (role === 'preview' && img.wmPath) {
-              return { ...base, wmPath: img.wmPath }
-            }
-            return base
           }),
       )
       await saveCatalog({ ...catalog, ...patch, images: normalized })
@@ -318,7 +369,7 @@ export function AdminCatalogEditPage() {
             : prev,
         )
         try {
-          const url = await getPublicUrl(updated.path)
+          const url = await getPublicUrlWithFallback(updated.path)
           setUrls((prev) => ({ ...prev, [updated.id]: url }))
         } catch {
           /* ignore */
